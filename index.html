@@ -114,7 +114,7 @@
     .topbar-inner {
       height: var(--header-h);
       display: grid;
-      grid-template-columns: 48px 1fr 48px;
+      grid-template-columns: 76px minmax(0, 1fr) 48px;
       align-items: center;
       gap: 10px;
       max-width: 900px;
@@ -136,6 +136,18 @@
       place-items: center;
       padding: 0;
       background: #eff6ff;
+    }
+
+    .search-trigger {
+      width: 72px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      padding: 0 4px;
+      font-size: 0.8rem;
+      font-weight: 700;
+      white-space: nowrap;
     }
 
     .title-wrap {
@@ -732,8 +744,9 @@
 
     <div class="topbar">
       <div class="topbar-inner">
-        <button id="menuBtn" class="icon-btn" type="button" aria-label="メニュー">
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        <button id="menuBtn" class="icon-btn search-trigger" type="button" aria-label="住所・施設を検索" aria-controls="searchSheet" aria-expanded="false">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="2"/><path d="m16 16 5 5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+          <span aria-hidden="true">検索</span>
         </button>
         <div class="title-wrap">
           <div class="title">Find LngLat</div>
@@ -749,7 +762,7 @@
       <div class="sheet-content">
         <div class="grid-2">
           <div class="full">
-            <label for="searchInput">検索</label>
+            <label for="searchInput">施設名・住所を検索</label>
             <input id="searchInput" type="text" placeholder="施設名・住所・地名を入力" autocomplete="street-address" />
           </div>
           <div>
@@ -1423,14 +1436,14 @@
 
       const lng = event.lngLat.lng.toFixed(6);
       const lat = event.lngLat.lat.toFixed(6);
-      const text = `${lat}, ${lng}`;
+      const text = `${lng}, ${lat}`;
       navigator.clipboard?.writeText(text)
         .then(() => showToast(`コピー: ${text}`))
         .catch(() => showToast(`座標: ${text}`));
 
       appState.currentPopup = new maplibregl.Popup({ closeOnClick: true, offset: 14 })
         .setLngLat(event.lngLat)
-        .setHTML(`<div class="point-popup">Lat: ${lat}<br>Lng: ${lng}<br>タップ時にクリップボードへコピーしました。</div>`)
+        .setHTML(`<div class="point-popup">経度: ${lng}<br>緯度: ${lat}<br>コピー形式: 経度, 緯度</div>`)
         .addTo(appState.map);
     }
 
@@ -2067,6 +2080,7 @@
       searchSheetOpen = true;
       els.searchSheet.classList.add('open');
       els.searchSheet.setAttribute('aria-hidden', 'false');
+      els.menuBtn.setAttribute('aria-expanded', 'true');
       els.backdrop.classList.add('show');
       els.searchInput.focus({ preventScroll: true });
     }
@@ -2075,6 +2089,7 @@
       searchSheetOpen = false;
       els.searchSheet.classList.remove('open');
       els.searchSheet.setAttribute('aria-hidden', 'true');
+      els.menuBtn.setAttribute('aria-expanded', 'false');
       if (!appState.activeModal) {
         els.backdrop.classList.remove('show');
       }
