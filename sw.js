@@ -1,11 +1,12 @@
 const CACHE_PREFIX = 'findlnglat-shell-';
-const CACHE_NAME = CACHE_PREFIX + 'v20261215';
+const CACHE_NAME = CACHE_PREFIX + 'v20261217';
 const APP_SHELL = [
   './',
   './index.html',
   './manifest.webmanifest',
   './icons/icon-192.png',
-  './icons/icon-512.png'
+  './icons/icon-512.png',
+  './vendor/normalize-japanese-addresses-3.2.0.mjs'
 ];
 
 self.addEventListener('install', (event) => {

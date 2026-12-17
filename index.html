@@ -555,6 +555,53 @@
       line-height: 1.5;
     }
 
+    .search-result-card .badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .search-result-card .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.74rem;
+      font-weight: 700;
+      line-height: 1.5;
+      border: 1px solid var(--border);
+      background: #fff;
+      color: #334155;
+    }
+
+    .search-result-card .badge.precise {
+      background: #dcfce7;
+      border-color: #86efac;
+      color: #166534;
+    }
+
+    .search-result-card .badge.coarse {
+      background: #fef3c7;
+      border-color: #fcd34d;
+      color: #92400e;
+    }
+
+    .search-result-card .note {
+      font-size: 0.8rem;
+      color: #92400e;
+      line-height: 1.5;
+    }
+
+    .search-results-list {
+      display: grid;
+      gap: 10px;
+    }
+
+    .search-credit {
+      font-size: 0.72rem;
+      color: var(--muted);
+      line-height: 1.5;
+    }
+
     .current-marker {
       width: 22px;
       height: 22px;
@@ -787,7 +834,8 @@
         </div>
         <div id="searchResults" class="full"></div>
         <div class="full hint">
-          地図をタップすると緯度経度をコピーできます。地区踏査中は、ポイント追加からメモと写真を登録できます。
+          住所は「奈良県橿原市四条町840」のように都道府県から入力すると、アドレス・ベース・レジストリで番地まで照合し、位置の精度を表示します。<br />
+          地図をタップすると「経度, 緯度」の順で座標をコピーできます。地区踏査中は、ポイント追加からメモと写真を登録できます。
         </div>
       </div>
     </div>
@@ -1447,55 +1495,239 @@
         .addTo(appState.map);
     }
 
+    const ABR_NORMALIZER_URL = './vendor/normalize-japanese-addresses-3.2.0.mjs';
+    // 住所データ（アドレス・ベース・レジストリをもとにしたGeolonia加工データ）の配信元。自前でホスティングする場合はここを変更する
+    const ABR_ADDRESS_API = 'https://japanese-addresses-v2.geoloniamaps.com/api/ja';
+    const GSI_SEARCH_URL = 'https://msearch.gsi.go.jp/address-search/AddressSearch';
+    const NOMINATIM_SEARCH_URL = 'https://nominatim.openstreetmap.org/search';
+    const SEARCH_TIMEOUT_MS = 12000;
+    const SEARCH_SOURCES = {
+      abr: 'アドレス・ベース・レジストリ',
+      gsi: '国土地理院',
+      osm: 'OpenStreetMap'
+    };
+    let abrNormalizerPromise = null;
+    let searchSequence = 0;
+
+    function loadAbrNormalizer() {
+      if (!abrNormalizerPromise) {
+        abrNormalizerPromise = import(ABR_NORMALIZER_URL).then((lib) => {
+          lib.config.japaneseAddressesApi = ABR_ADDRESS_API;
+          return lib;
+        }).catch((error) => {
+          abrNormalizerPromise = null;
+          throw error;
+        });
+      }
+      return abrNormalizerPromise;
+    }
+
+    function withTimeout(promise, ms) {
+      let timer;
+      return Promise.race([
+        promise,
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), ms); })
+      ]).finally(() => clearTimeout(timer));
+    }
+
+    async function fetchJsonWithTimeout(url, options = {}) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), SEARCH_TIMEOUT_MS);
+      try {
+        const response = await fetch(url, { ...options, signal: controller.signal });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        return await response.json();
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    function distanceMeters(a, b) {
+      const toRad = (deg) => deg * Math.PI / 180;
+      const dLat = toRad(b.lat - a.lat);
+      const dLng = toRad(b.lng - a.lng);
+      const h = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.sin(dLng / 2) ** 2;
+      return 2 * 6371000 * Math.asin(Math.sqrt(h));
+    }
+
+    // アドレス・ベース・レジストリ（Geolonia 加工データ）で住所を正規化し、位置の精度とともに返す
+    async function searchAbr(query) {
+      const lib = await loadAbrNormalizer();
+      const result = await withTimeout(lib.normalize(query), SEARCH_TIMEOUT_MS);
+      if (!result || result.level < 3 || !result.point) {
+        return { addressLike: false, items: [] };
+      }
+      const point = result.point;
+      const matched = `${result.pref || ''}${result.city || ''}${result.town || ''}${result.addr || ''}`;
+      let precision;
+      let note = '';
+      if (point.level >= 8) {
+        precision = { label: '番地・号の位置', level: 'precise' };
+      } else if (point.level === 3) {
+        precision = { label: '町字の代表点', level: 'coarse' };
+        note = result.level >= 8
+          ? '番地はABRで確認できましたが、座標が未整備のため町字の代表点を表示しています。実際の場所から数百mずれることがあります。'
+          : '番地まで特定できなかったため、町字の代表点を表示しています。実際の場所から数百mずれることがあります。';
+      } else {
+        precision = { label: point.level === 2 ? '市区町村の代表点' : '都道府県の代表点', level: 'coarse' };
+        note = '住所の一部しか特定できなかったため、大まかな位置を表示しています。';
+      }
+      if (result.other) {
+        note = `${note}${note ? ' ' : ''}判別できなかった部分: 「${result.other}」`;
+      }
+      return {
+        addressLike: true,
+        items: [{
+          source: 'abr',
+          name: matched,
+          lng: point.lng,
+          lat: point.lat,
+          pointLevel: point.level,
+          precision,
+          note
+        }]
+      };
+    }
+
+    async function searchGsi(query) {
+      const json = await fetchJsonWithTimeout(`${GSI_SEARCH_URL}?q=${encodeURIComponent(query)}`);
+      if (!Array.isArray(json)) return [];
+      return json.slice(0, 3).map((feature) => ({
+        source: 'gsi',
+        name: feature?.properties?.title || '',
+        lng: Number(feature?.geometry?.coordinates?.[0]),
+        lat: Number(feature?.geometry?.coordinates?.[1]),
+        precision: null,
+        note: ''
+      })).filter((item) => item.name && Number.isFinite(item.lng) && Number.isFinite(item.lat));
+    }
+
+    async function searchNominatim(query) {
+      const url = `${NOMINATIM_SEARCH_URL}?format=jsonv2&limit=5&q=${encodeURIComponent(query)}`;
+      const json = await fetchJsonWithTimeout(url, { headers: { 'Accept-Language': 'ja' } });
+      if (!Array.isArray(json)) return [];
+      return json.map((item) => ({
+        source: 'osm',
+        name: item.display_name || '',
+        lng: Number(item.lon),
+        lat: Number(item.lat),
+        precision: null,
+        note: ''
+      })).filter((item) => item.name && Number.isFinite(item.lng) && Number.isFinite(item.lat));
+    }
+
+    function orderSearchResults(abr, gsiItems, osmItems) {
+      const abrItems = abr?.items || [];
+      const precise = abrItems.filter((item) => item.precision?.level === 'precise');
+      const coarse = abrItems.filter((item) => item.precision?.level !== 'precise');
+      // ABRで番地まで取れた結果とほぼ同じ地点を指す国土地理院の結果は重複として省く
+      const gsiFiltered = gsiItems.filter((g) => !precise.some((a) => distanceMeters(a, g) < 15));
+      if (precise.length && gsiFiltered.length < gsiItems.length) {
+        precise.forEach((item) => { item.confirmedByGsi = true; });
+      }
+      if (abr?.addressLike) {
+        return [...precise, ...gsiFiltered, ...coarse, ...osmItems];
+      }
+      // 住所でない検索（施設名など）では、検索語の先頭の地名だけに一致した結果（例: 「奈良県」）を省く
+      const query = els.searchInput.value.trim();
+      const gsiRelevant = gsiFiltered.filter((g) => !(g.name.length < query.length && query.startsWith(g.name)));
+      return [...osmItems, ...gsiRelevant];
+    }
+
     async function handleSearch() {
       const query = els.searchInput.value.trim();
       if (!query) {
         showToast('検索語を入力してください。');
         return;
       }
+      const sequence = ++searchSequence;
       els.searchResults.innerHTML = '<div class="hint">検索しています…</div>';
-      try {
-        const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&q=${encodeURIComponent(query)}`;
-        const response = await fetch(url, { headers: { 'Accept-Language': 'ja' } });
-        if (!response.ok) throw new Error('検索失敗');
-        const results = await response.json();
-        if (!results.length) {
-          els.searchResults.innerHTML = '<div class="hint">該当する場所が見つかりませんでした。</div>';
-          return;
-        }
-        els.searchResults.innerHTML = '';
-        results.forEach(item => {
-          const card = document.createElement('div');
-          card.className = 'search-result-card';
-          card.innerHTML = `
-            <div class="name">${escapeHtml(item.display_name)}</div>
-            <div class="meta">Lat: ${Number(item.lat).toFixed(6)} / Lng: ${Number(item.lon).toFixed(6)}</div>
-          `;
-          const btnRow = document.createElement('div');
-          btnRow.className = 'inline-actions';
-          const moveBtn = document.createElement('button');
-          moveBtn.className = 'btn-primary';
-          moveBtn.textContent = '地図へ移動';
-          moveBtn.addEventListener('click', () => moveToSearchResult(item));
-          const copyBtn = document.createElement('button');
-          copyBtn.textContent = '座標をコピー';
-          copyBtn.addEventListener('click', async () => {
-            const val = `${Number(item.lat).toFixed(6)}, ${Number(item.lon).toFixed(6)}`;
-            try {
-              await navigator.clipboard.writeText(val);
-              showToast(`コピー: ${val}`);
-            } catch {
-              showToast(val);
-            }
-          });
-          btnRow.append(moveBtn, copyBtn);
-          card.appendChild(btnRow);
-          els.searchResults.appendChild(card);
-        });
-      } catch (error) {
-        console.error(error);
-        els.searchResults.innerHTML = '<div class="hint">検索に失敗しました。通信状況を確認してください。</div>';
+
+      const [abrRes, gsiRes, osmRes] = await Promise.allSettled([
+        searchAbr(query),
+        searchGsi(query),
+        searchNominatim(query)
+      ]);
+      if (sequence !== searchSequence) return; // 新しい検索が始まっていれば古い結果は捨てる
+
+      const failed = [];
+      if (abrRes.status === 'rejected') { console.error(abrRes.reason); failed.push(SEARCH_SOURCES.abr); }
+      if (gsiRes.status === 'rejected') { console.error(gsiRes.reason); failed.push(SEARCH_SOURCES.gsi); }
+      if (osmRes.status === 'rejected') { console.error(osmRes.reason); failed.push(SEARCH_SOURCES.osm); }
+
+      const results = orderSearchResults(
+        abrRes.status === 'fulfilled' ? abrRes.value : null,
+        gsiRes.status === 'fulfilled' ? gsiRes.value : [],
+        osmRes.status === 'fulfilled' ? osmRes.value : []
+      );
+
+      if (!results.length) {
+        els.searchResults.innerHTML = failed.length === 3
+          ? '<div class="hint">検索に失敗しました。通信状況を確認してください。</div>'
+          : '<div class="hint">該当する場所が見つかりませんでした。</div>';
+        return;
       }
+
+      els.searchResults.innerHTML = '';
+      const list = document.createElement('div');
+      list.className = 'search-results-list';
+      results.forEach((item) => list.appendChild(createSearchResultCard(item)));
+      els.searchResults.appendChild(list);
+
+      if (failed.length) {
+        const warn = document.createElement('div');
+        warn.className = 'hint';
+        warn.textContent = `一部の検索サービスに接続できませんでした（${failed.join('、')}）。`;
+        els.searchResults.appendChild(warn);
+      }
+      const credit = document.createElement('div');
+      credit.className = 'search-credit';
+      credit.innerHTML = '住所データ: 「<a href="https://www.digital.go.jp/policies/base_registry_address" target="_blank" rel="noopener noreferrer">アドレス・ベース・レジストリ</a>」（デジタル庁）をもとに株式会社Geoloniaが加工したデータ（<a href="https://github.com/geolonia/japanese-addresses-v2" target="_blank" rel="noopener noreferrer">japanese-addresses-v2</a>）／国土地理院 住所検索API／© OpenStreetMap contributors（Nominatim）';
+      els.searchResults.appendChild(credit);
+    }
+
+    function formatLngLat(item) {
+      return `${item.lng.toFixed(6)}, ${item.lat.toFixed(6)}`;
+    }
+
+    function createSearchResultCard(item) {
+      const card = document.createElement('div');
+      card.className = 'search-result-card';
+      const badges = [`<span class="badge">${escapeHtml(SEARCH_SOURCES[item.source])}</span>`];
+      if (item.precision) {
+        badges.push(`<span class="badge ${item.precision.level}">${escapeHtml(item.precision.label)}</span>`);
+      }
+      if (item.confirmedByGsi) {
+        badges.push('<span class="badge">国土地理院と一致</span>');
+      }
+      card.innerHTML = `
+        <div class="name">${escapeHtml(item.name)}</div>
+        <div class="badges">${badges.join('')}</div>
+        ${item.note ? `<div class="note">${escapeHtml(item.note)}</div>` : ''}
+        <div class="meta">経度: ${item.lng.toFixed(6)} / 緯度: ${item.lat.toFixed(6)}</div>
+      `;
+      const btnRow = document.createElement('div');
+      btnRow.className = 'inline-actions';
+      const moveBtn = document.createElement('button');
+      moveBtn.className = 'btn-primary';
+      moveBtn.type = 'button';
+      moveBtn.textContent = '地図へ移動';
+      moveBtn.addEventListener('click', () => moveToSearchResult(item));
+      const copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.textContent = '座標をコピー';
+      copyBtn.addEventListener('click', async () => {
+        const val = formatLngLat(item);
+        try {
+          await navigator.clipboard.writeText(val);
+          showToast(`コピー: ${val}`);
+        } catch {
+          showToast(`座標: ${val}`);
+        }
+      });
+      btnRow.append(moveBtn, copyBtn);
+      card.appendChild(btnRow);
+      return card;
     }
 
     function clearSearchResults() {
@@ -1507,14 +1739,15 @@
     }
 
     function moveToSearchResult(item) {
-      const lng = Number(item.lon);
-      const lat = Number(item.lat);
-      appState.map.easeTo({ center: [lng, lat], zoom: 17, duration: 900 });
+      const { lng, lat } = item;
+      const zoom = item.precision?.level === 'coarse' ? (item.pointLevel === 3 ? 16 : 13) : 17;
+      appState.map.easeTo({ center: [lng, lat], zoom, duration: 900 });
       if (appState.searchMarker) appState.searchMarker.remove();
       appState.searchMarker = new maplibregl.Marker({ color: '#0ea5e9' }).setLngLat([lng, lat]).addTo(appState.map);
+      const precisionLine = item.precision ? `<br>位置: ${escapeHtml(item.precision.label)}` : '';
       new maplibregl.Popup({ closeOnClick: true, offset: 14 })
         .setLngLat([lng, lat])
-        .setHTML(`<div class="point-popup">${escapeHtml(item.display_name)}</div>`)
+        .setHTML(`<div class="point-popup">${escapeHtml(item.name)}<br>出典: ${escapeHtml(SEARCH_SOURCES[item.source])}${precisionLine}</div>`)
         .addTo(appState.map);
       closeSearchSheet();
     }
