@@ -198,6 +198,19 @@
 
     .sheet.search-sheet {
       top: calc(var(--safe-top) + 82px);
+      /* 画面内に収め、はみ出した検索結果はシート内でスクロールさせる */
+      max-height: calc(100vh - var(--safe-top) - 82px - var(--safe-bottom) - 10px);
+      max-height: calc(100dvh - var(--safe-top) - 82px - var(--safe-bottom) - 10px);
+      display: flex;
+      flex-direction: column;
+    }
+
+    .sheet.search-sheet .sheet-content {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      -webkit-overflow-scrolling: touch;
     }
 
     .sheet-content {
@@ -1641,7 +1654,9 @@
         return;
       }
       const sequence = ++searchSequence;
+      els.searchInput.blur(); // スマホのキーボードが結果を覆わないよう閉じる
       els.searchResults.innerHTML = '<div class="hint">検索しています…</div>';
+      scrollSearchResultsIntoView();
 
       const [abrRes, gsiRes, osmRes] = await Promise.allSettled([
         searchAbr(query),
@@ -1684,6 +1699,15 @@
       credit.className = 'search-credit';
       credit.innerHTML = '住所データ: 「<a href="https://www.digital.go.jp/policies/base_registry_address" target="_blank" rel="noopener noreferrer">アドレス・ベース・レジストリ</a>」（デジタル庁）をもとに株式会社Geoloniaが加工したデータ（<a href="https://github.com/geolonia/japanese-addresses-v2" target="_blank" rel="noopener noreferrer">japanese-addresses-v2</a>）／国土地理院 住所検索API／© OpenStreetMap contributors（Nominatim）';
       els.searchResults.appendChild(credit);
+      scrollSearchResultsIntoView();
+    }
+
+    // 検索シート内をスクロールして、検索結果の先頭を見える位置に出す
+    function scrollSearchResultsIntoView() {
+      const container = els.searchSheet.querySelector('.sheet-content');
+      if (!container) return;
+      const offset = els.searchResults.getBoundingClientRect().top - container.getBoundingClientRect().top;
+      container.scrollTo({ top: Math.max(0, container.scrollTop + offset - 8), behavior: 'smooth' });
     }
 
     function formatLngLat(item) {
